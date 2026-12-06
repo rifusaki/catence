@@ -825,6 +825,37 @@ type ReimportRow = {
   payload_json: string; extension_json: string;
 };
 
+/** Fill missing sleep scores from retained Garmin sleep sessions without replacing existing scores. */
+export async function reimportSleepScores(paths: CatencePaths): Promise<Record<string, unknown>> {
+  if (!existsSync(paths.database)) throw new Error('No Catence database exists yet. Complete a sync before re-importing sleep scores.');
+  return withDataWriteLock(paths, async () => {
+    const database = await CatenceDatabase.open(paths);
+    try {
+      const count = async () => Number((await database.rows<{ count: number | bigint }>(
+        `SELECT count(*) AS count FROM daily_metrics WHERE provider = 'garmin' AND metric_name = 'sleep_score'`,
+      ))[0]?.count ?? 0);
+      const before = await count();
+      await database.run(`
+        INSERT INTO daily_metrics (provider, metric_date, metric_name, value_number, value_text, unit, raw_object_hash)
+        SELECT 'garmin', occurred_on, 'sleep_score', score, NULL, 'score', raw_object_hash
+        FROM (
+          SELECT occurred_on, raw_object_hash,
+            try_cast(json_extract_string(payload_json, '$.sleepScores.overall.value') AS DOUBLE) AS score,
+            row_number() OVER (PARTITION BY occurred_on ORDER BY session_id) AS row_num
+          FROM health_sessions
+          WHERE provider = 'garmin' AND session_type = 'sleep' AND occurred_on IS NOT NULL
+        ) candidates
+        WHERE row_num = 1 AND score BETWEEN 0 AND 100
+        ON CONFLICT (provider, metric_date, metric_name) DO NOTHING
+      `);
+      const after = await count();
+      return { insertedScores: after - before, totalScores: after };
+    } finally {
+      await database.close();
+    }
+  });
+}
+
 /**
  * Re-run normalization over already-captured nutrition entities without
  * contacting any provider. Idempotent upserts let a fixed normalizer backfill

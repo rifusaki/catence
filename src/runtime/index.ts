@@ -110,6 +110,7 @@ export {
   linkActivity,
   rebuildRetrievalIndex,
   reimportNutrition,
+  reimportSleepScores,
   reimportWeight,
   resolveExtractionErrors,
   retryDataSync,

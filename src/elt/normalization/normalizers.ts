@@ -1153,6 +1153,14 @@ async function importGarminDailyDetails(database: CatenceDatabase, remoteId: str
       const value = firstNumber(sleep, metric.keys);
       if (value !== null) await upsertDailyMetric(database, 'garmin', metricDate, metric.name, value, null, metric.unit, rawHash);
     }
+    const sleepScore = firstNumber(nested(nested(sleep, 'sleepScores'), 'overall'), ['value']);
+    if (sleepScore !== null && sleepScore >= 0 && sleepScore <= 100) {
+      await database.run(
+        `INSERT INTO daily_metrics VALUES ('garmin', $metricDate, 'sleep_score', $sleepScore, NULL, 'score', $rawHash)
+         ON CONFLICT (provider, metric_date, metric_name) DO NOTHING`,
+        { metricDate, sleepScore, rawHash },
+      );
+    }
     await importHealthSession(database, remoteId, metricDate, 'sleep', { ...payload, ...sleep }, rawHash);
   }
 

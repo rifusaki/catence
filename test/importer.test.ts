@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { reimportWeight } from '../src/elt/application/management.js';
+import { reimportSleepScores, reimportWeight } from '../src/elt/application/management.js';
 import { CatenceDatabase } from '../src/elt/storage/database.js';
 import { importJsonl, importRecord } from '../src/elt/ingestion/importer.js';
 import { temporaryDatabase } from './helpers.js';
@@ -183,11 +183,11 @@ describe('normalization importer', () => {
           calendarDate: '2025-06-01', heartRateValues: [[1_748_736_000_000, 48]],
           hrvSummary: { lastNightAvg: 42, status: 'BALANCED' },
           // Garmin sleep payloads use epoch milliseconds for these fields.
-          dailySleepDTO: { id: 44, sleepStartTimestampGMT: 1_748_736_000_000, sleepEndTimestampGMT: 1_748_761_200_000, deepSleepSeconds: 7200, napTimeSeconds: 1200 },
+          dailySleepDTO: { id: 44, sleepStartTimestampGMT: 1_748_736_000_000, sleepEndTimestampGMT: 1_748_761_200_000, deepSleepSeconds: 7200, napTimeSeconds: 1200, sleepScores: { overall: { value: 47 } } },
         },
       });
       const [metrics, samples, sessions] = await Promise.all([
-        database.rows<{ metric_name: string; value_number: number | null; value_text: string | null }>("SELECT metric_name, value_number, value_text FROM daily_metrics WHERE metric_name IN ('hrv_ms', 'sleep_deep_seconds', 'nap_seconds', 'hrv_status') ORDER BY metric_name"),
+        database.rows<{ metric_name: string; value_number: number | null; value_text: string | null }>("SELECT metric_name, value_number, value_text FROM daily_metrics WHERE metric_name IN ('hrv_ms', 'sleep_deep_seconds', 'nap_seconds', 'hrv_status', 'sleep_score') ORDER BY metric_name"),
         database.rows<{ metric_name: string; value_number: number }>('SELECT metric_name, value_number FROM wellness_samples'),
         database.rows<{ session_type: string; start_ms: bigint; end_ms: bigint; payload_json: unknown }>('SELECT session_type, epoch_ms(started_at) AS start_ms, epoch_ms(ended_at) AS end_ms, payload_json FROM health_sessions'),
       ]);
@@ -195,6 +195,7 @@ describe('normalization importer', () => {
       expect(metrics).toContainEqual({ metric_name: 'sleep_deep_seconds', value_number: 7200, value_text: null });
       expect(metrics).toContainEqual({ metric_name: 'nap_seconds', value_number: 1200, value_text: null });
       expect(metrics).toContainEqual({ metric_name: 'hrv_status', value_number: null, value_text: 'BALANCED' });
+      expect(metrics).toContainEqual({ metric_name: 'sleep_score', value_number: 47, value_text: null });
       expect(samples).toEqual([{ metric_name: 'heart_rate_bpm', value_number: 48 }]);
       expect(sessions[0]).toMatchObject({ session_type: 'sleep', start_ms: 1_748_736_000_000n, end_ms: 1_748_761_200_000n });
     } finally {
@@ -394,6 +395,28 @@ describe('normalization importer', () => {
     } finally {
       await reopened.close();
     }
+  });
+
+  it('backfills missing retained sleep scores idempotently without replacing existing scores', async () => {
+    const { paths, database } = await temporaryDatabase();
+    const runId = await database.beginRun('garmin', '2024-06-01');
+    for (const [date, score] of [['2024-06-01', 47], ['2024-06-02', 19], ['2024-06-03', 101]] as const) {
+      await importRecord(database, runId, {
+        kind: 'source_entity', schemaVersion: 1, provider: 'garmin', entityType: 'daily_health', remoteId: `sleep:${date}:0`,
+        parentRemoteId: null, occurredOn: date, sourceUpdatedAt: null, rawObjectHash: `raw-${date}`, extension: {},
+        payload: { dailySleepDTO: { sleepScores: { overall: { value: score } } } },
+      });
+    }
+    await database.run("DELETE FROM daily_metrics WHERE metric_name = 'sleep_score'");
+    await database.run("INSERT INTO daily_metrics VALUES ('garmin', '2024-06-02', 'sleep_score', 72, NULL, 'score', 'existing')");
+    await database.close();
+    expect(await reimportSleepScores(paths)).toMatchObject({ insertedScores: 1, totalScores: 2 });
+    expect(await reimportSleepScores(paths)).toMatchObject({ insertedScores: 0, totalScores: 2 });
+    const reopened = await CatenceDatabase.open(paths);
+    try {
+      expect(await reopened.rows("SELECT CAST(metric_date AS VARCHAR) AS date, value_number, raw_object_hash FROM daily_metrics WHERE metric_name = 'sleep_score' ORDER BY metric_date"))
+        .toEqual([{ date: '2024-06-01', value_number: 47, raw_object_hash: 'raw-2024-06-01' }, { date: '2024-06-02', value_number: 72, raw_object_hash: 'existing' }]);
+    } finally { await reopened.close(); }
   });
 
   it('records extraction errors without blocking independent records', async () => {

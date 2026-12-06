@@ -40,6 +40,7 @@ import {
   readInstalledConsoleVersion,
   rebuildRetrievalIndex,
   reimportNutrition,
+  reimportSleepScores,
   reimportWeight,
   resolveExtractionErrors,
   resolveAthlete,
@@ -432,6 +433,10 @@ program.command('reimport-nutrition').description('Re-run normalization over cap
 program.command('reimport-weight').description('Backfill weight_kg from captured Garmin weigh-in entities without contacting providers.').action(async () => {
   const { paths } = await currentAthlete();
   process.stdout.write(`${JSON.stringify(await reimportWeight(paths), null, 2)}\n`);
+});
+program.command('reimport-sleep-scores').description('Fill missing sleep scores from retained Garmin sleep sessions without contacting providers.').action(async () => {
+  const { paths } = await currentAthlete();
+  process.stdout.write(`${JSON.stringify(await reimportSleepScores(paths), null, 2)}\n`);
 });
 program
   .command('import')
