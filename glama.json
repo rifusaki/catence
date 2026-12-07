@@ -6,10 +6,10 @@
   "transport": "stdio",
   "install": {
     "command": "npx",
-    "args": ["--yes", "catence@0.2.1-beta.34"]
+    "args": ["--yes", "catence@0.2.1-beta.35"]
   },
   "demo": {
     "command": "npx",
-    "args": ["--yes", "catence@0.2.1-beta.34", "demo"]
+    "args": ["--yes", "catence@0.2.1-beta.35", "demo"]
   }
 }

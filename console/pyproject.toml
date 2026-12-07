@@ -1,6 +1,6 @@
 [project]
 name = "catence-console"
-version = "0.2.1b32"
+version = "0.2.1b35"
 description = "Local Chainlit and LiteLLM console for Catence"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -10,6 +10,8 @@ dependencies = [
   "litellm>=1.80.0,<2.0.0",
   "SQLAlchemy>=2.0.28,<3.0.0",
   "bcrypt>=4.2.0,<6.0.0",
+  # literalai's Traceloop integration still imports LogExporter, removed in 1.46.
+  "opentelemetry-sdk>=1.45.2,<1.46",
 ]
 
 [project.scripts]

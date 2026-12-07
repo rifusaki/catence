@@ -22,7 +22,8 @@ RUN test -n "$CATENCE_NPM_VERSION" \
 RUN npm install --global "catence@${CATENCE_NPM_VERSION}" \
     && uv python install 3.12 \
     && uv venv /opt/catence-console --python 3.12 \
-    && uv pip install --python /opt/catence-console/bin/python "catence-console==${CATENCE_CONSOLE_VERSION}"
+    && uv pip install --python /opt/catence-console/bin/python "catence-console==${CATENCE_CONSOLE_VERSION}" \
+    && /opt/catence-console/bin/python -c 'import catence_console.cli'
 
 RUN useradd --create-home --uid 10001 catence \
     && mkdir -p /data \

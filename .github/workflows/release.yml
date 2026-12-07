@@ -115,6 +115,11 @@ jobs:
           done
           uv pip install --system "catence-chainlit==$version"
       - run: uv build console --wheel --out-dir dist/console
+      - name: Verify fresh Console wheel installation
+        run: |
+          uv venv /tmp/catence-console-smoke --python 3.12
+          uv pip install --python /tmp/catence-console-smoke/bin/python dist/console/*.whl
+          /tmp/catence-console-smoke/bin/python -c 'import catence_console.cli'
       - uses: actions/upload-artifact@v4
         with:
           name: catence-console-wheel
