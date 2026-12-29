@@ -256,7 +256,7 @@ wheels = [
 
 [[package]]
 name = "catence-console"
-version = "0.2.1b37"
+version = "0.2.1b38"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
