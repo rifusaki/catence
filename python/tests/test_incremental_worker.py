@@ -135,6 +135,10 @@ def test_range_limited_endpoints_are_chunked_and_scheduled_workouts_receive_a_mo
 
 
 def test_scheduled_workout_calendar_items_stage_per_item_and_skip_empty_months(tmp_path):
+    today = date.today()
+    target_date = f"{today.year:04d}-{today.month:02d}-10"
+    activity_date = f"{today.year:04d}-{today.month:02d}-11"
+
     class CalendarApi:
         def __init__(self) -> None:
             self.calls: list[tuple[int, int]] = []
@@ -142,10 +146,10 @@ def test_scheduled_workout_calendar_items_stage_per_item_and_skip_empty_months(t
         def get_scheduled_workouts(self, year: int, month: int):
             self.calls.append((year, month))
             # Real calendar-service shape: a grid wrapper; exactly one month has items.
-            if (year, month) == (2026, 8):
+            if (year, month) == (today.year, today.month):
                 return {"calendarItems": [
-                    {"workoutId": 77, "itemType": "workout", "date": "2026-08-10", "workoutName": "Threshold"},
-                    {"id": 555, "itemType": "activity", "date": "2026-08-11", "title": "Morning Ride", "distance": 32100},
+                    {"workoutId": 77, "itemType": "workout", "date": target_date, "workoutName": "Threshold"},
+                    {"id": 555, "itemType": "activity", "date": activity_date, "title": "Morning Ride", "distance": 32100},
                 ]}
             return {"calendarItems": []}
 
@@ -159,7 +163,7 @@ def test_scheduled_workout_calendar_items_stage_per_item_and_skip_empty_months(t
     staged = [entity for entity in writer.entities if entity[0] == "scheduled_workout"]
     assert len(staged) == 1
     endpoint, remote_id_value, item, raw_hash, parent, occurred_on, _kwargs = staged[0]
-    assert occurred_on == "2026-08-10"
+    assert occurred_on == target_date
     assert remote_id_value == "77"
     assert item["workoutName"] == "Threshold"
     # itemType 'activity' entries are echoes of recorded activities; the
@@ -170,11 +174,13 @@ def test_scheduled_workout_calendar_items_stage_per_item_and_skip_empty_months(t
 def test_garmin_events_default_to_a_short_lookback_and_paginate(tmp_path):
     class EventsApi:
         def __init__(self) -> None:
-            self.calls: list[tuple[str, int, int]] = []
+            self.calls: list[tuple[str, dict[str, str]]] = []
 
-        def get_events(self, start_date: str, limit: int = 100, page: int = 1):
-            self.calls.append((start_date, limit, page))
-            if page == 1:
+        def connectapi(self, path: str, params: dict[str, str] | None = None):
+            assert path == "/calendar-service/events"
+            call_params = params or {}
+            self.calls.append((path, call_params))
+            if call_params.get("pageIndex") == "1":
                 return [
                     {"id": 123, "eventName": "Race Day", "date": "2026-09-13", "eventType": "running", "location": "Berlin, DE", "shareableEventUuid": "abc-123"},
                     {"id": 124, "eventName": "Old Race", "date": "2026-02-01", "eventType": "cycling", "location": "Dresden, DE", "shareableEventUuid": "def-456"},
@@ -189,9 +195,9 @@ def test_garmin_events_default_to_a_short_lookback_and_paginate(tmp_path):
 
     # Default lookback is EVENTS_PAST_DAYS before today.
     assert len(api.calls) == 1
-    start_date, limit, page = api.calls[0]
-    assert (date.today() - date.fromisoformat(start_date)).days == 30
-    assert (limit, page) == (100, 1)
+    _path, params = api.calls[0]
+    assert (date.today() - date.fromisoformat(params["startDate"])).days == 30
+    assert (params["limit"], params["pageIndex"], params["sortOrder"]) == ("100", "1", "eventDate_asc")
     staged = [entity for entity in writer.entities if entity[0] == "event"]
     assert len(staged) == 2
     by_id = {entity[1]: entity for entity in staged}
@@ -204,7 +210,11 @@ def test_garmin_events_fetch_follows_pagination_until_a_short_page(tmp_path):
         def __init__(self) -> None:
             self.pages: list[int] = []
 
-        def get_events(self, _start_date: str, limit: int = 100, page: int = 1):
+        def connectapi(self, path: str, params: dict[str, str] | None = None):
+            assert path == "/calendar-service/events"
+            call_params = params or {}
+            page = int(call_params["pageIndex"])
+            limit = int(call_params["limit"])
             self.pages.append(page)
             count = limit if page == 1 else 20  # A short final page stops pagination.
             return [{"id": f"{page}-{index}", "eventName": f"E{index}", "date": "2026-09-13"} for index in range(count)]
@@ -285,10 +295,9 @@ def test_collections_stages_saved_garmin_courses_as_routes(tmp_path):
         def get_scheduled_workouts(self, _year, _month):
             return {}
 
-        def get_events(self, _start_date, limit=100, page=1):
-            return []
-
-        def connectapi(self, path: str):
+        def connectapi(self, path: str, params: dict[str, str] | None = None):
+            if path == "/calendar-service/events":
+                return []
             self.connect_calls.append(path)
             assert path == "course-service/course"
             return [{
@@ -342,14 +351,14 @@ def test_event_course_auto_discovery_stages_each_distinct_course_once(tmp_path):
         def __init__(self) -> None:
             self.course_calls: list[str] = []
 
-        def get_events(self, _start_date, limit=100, page=1):
-            return [
-                {"id": page * 10 + 1, "eventName": "Race A", "courseId": "507213271"},
-                {"id": page * 10 + 2, "eventName": "Race B", "course_id": 507213272},
-                {"id": page * 10 + 3, "eventName": "Race A dup", "courseId": "507213271"},
-            ]
-
-        def connectapi(self, path):
+        def connectapi(self, path, params=None):
+            if path == "/calendar-service/events":
+                page = int((params or {})["pageIndex"])
+                return [
+                    {"id": page * 10 + 1, "eventName": "Race A", "courseId": "507213271"},
+                    {"id": page * 10 + 2, "eventName": "Race B", "course_id": 507213272},
+                    {"id": page * 10 + 3, "eventName": "Race A dup", "courseId": "507213271"},
+                ]
             self.course_calls.append(path)
             return {"courseId": 507213271, "courseName": f"c{path}", "geoPoints": [
                 {"latitude": 1, "longitude": 2, "elevation": 3, "distance": 0},
@@ -372,12 +381,11 @@ def test_event_course_auto_discovery_skips_already_archived_courses(tmp_path):
         def __init__(self) -> None:
             self.course_calls: list[str] = []
 
-        def connectapi(self, path):
+        def connectapi(self, path, params=None):
+            if path == "/calendar-service/events":
+                return [{"id": 9, "eventName": "Race A", "courseId": "507213271"}]
             self.course_calls.append(path)
             return {}
-
-        def get_events(self, _start_date, limit=100, page=1):
-            return [{"id": 9, "eventName": "Race A", "courseId": "507213271"}]
 
     archive = tmp_path / "raw" / "garmin" / "course" / "507213271"
     archive.mkdir(parents=True)

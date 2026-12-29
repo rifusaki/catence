@@ -1,7 +1,7 @@
 {
-  "version": "0.2.1-beta.36",
-  "pythonVersion": "0.2.1b35",
-  "chainlitVersion": "0.2.7b5",
+  "version": "0.2.1-beta.37",
+  "pythonVersion": "0.2.1b37",
+  "chainlitVersion": "0.2.7b6",
   "channel": "beta",
   "protocolVersion": 1,
   "node": ">=22",

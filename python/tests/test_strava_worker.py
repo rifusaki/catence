@@ -58,6 +58,48 @@ def test_segment_history_resumes_and_returns_a_partial_rate_limited_state(tmp_pa
     assert calls == [("segment", None), ("segment_efforts", 3)]
 
 
+def test_segment_history_continues_past_short_pages_and_fails_closed_on_repeat(tmp_path: Path) -> None:
+    writer = StravaStagingWriter(tmp_path, tmp_path / "stage.jsonl")
+    pages: list[int] = []
+
+    class ShortPageReader:
+        observed_headers: dict[str, str] = {}
+
+        def get(self, endpoint: str, _path: str, **params: object) -> object:
+            if endpoint == "segment":
+                return {"id": "42", "name": "Climb"}
+            page = int(params["page"])  # type: ignore[arg-type]
+            pages.append(page)
+            if page == 1:
+                return [{"id": 1001, "start_date": "2026-01-01T10:00:00Z"}]
+            if page == 2:
+                return [{"id": 1002, "start_date": "2026-01-02T10:00:00Z"}]
+            return []
+
+    result = stage_segment_history(ShortPageReader(), writer, Namespace(segment_id="42", start_page=1))
+    assert result["status"] == "completed"
+    assert result["effortCount"] == 2
+    assert result["lastCompletedPage"] == 2
+    assert pages == [1, 2, 3]
+
+    repeat_writer = StravaStagingWriter(tmp_path, tmp_path / "repeat.jsonl")
+
+    class RepeatReader:
+        observed_headers: dict[str, str] = {}
+
+        def get(self, endpoint: str, _path: str, **_params: object) -> object:
+            if endpoint == "segment":
+                return {"id": "42", "name": "Climb"}
+            return [{"id": 1001, "start_date": "2026-01-01T10:00:00Z"}]
+
+    try:
+        stage_segment_history(RepeatReader(), repeat_writer, Namespace(segment_id="42", start_page=1))
+    except StravaConnectionError as error:
+        assert "did not advance" in str(error)
+    else:
+        raise AssertionError("expected repeated segment-effort page to fail closed")
+
+
 def test_rate_header_capture_preserves_the_stravalib_limiter() -> None:
     reader = object.__new__(StravaReader)
     reader.observed_headers = {}

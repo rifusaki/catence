@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -61,11 +61,11 @@ dev = [
 requires-dist = [
     { name = "duckdb", specifier = ">=1.4.0" },
     { name = "fitdecode", specifier = ">=0.10.0" },
-    { name = "garminconnect", git = "https://github.com/rifusaki/python-garminconnect.git?rev=38b3d5003ae348de384f679976d0527316775f94" },
+    { name = "garminconnect", specifier = ">=0.3.23" },
     { name = "polars", specifier = ">=1.0.0" },
     { name = "pyarrow", specifier = ">=18.0.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
-    { name = "stravalib", specifier = ">=2.5.0" },
+    { name = "stravalib", specifier = ">=2.6.0" },
     { name = "tp-mcp", git = "https://github.com/rifusaki/trainingpeaks-mcp-core.git?rev=ec883a697c77f6864a4849539729eff2daac646e" },
 ]
 
@@ -333,12 +333,17 @@ wheels = [
 
 [[package]]
 name = "garminconnect"
-version = "0.3.16"
-source = { git = "https://github.com/rifusaki/python-garminconnect.git?rev=38b3d5003ae348de384f679976d0527316775f94#38b3d5003ae348de384f679976d0527316775f94" }
+version = "0.3.23"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "curl-cffi" },
     { name = "requests" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
     { name = "ua-generator" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/aa/07f65f15b6a395ad73151dd9f9c592b96a82fc0288268025270e77d6ad8d/garminconnect-0.3.23.tar.gz", hash = "sha256:a89746a3ad52b9f5623e52dc88cde3e00e3cad34ec781486560ed1b9faf16b3d", size = 261654, upload-time = "2026-12-24T11:10:37.051Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/37/c5/e21508ff368820809c1e7c86f71ffa00df0caf247120e02af9ab87cc82a6/garminconnect-0.3.23-py3-none-any.whl", hash = "sha256:d073480a0c79592c5ba0983df7252eaf2a38323b2f3f899dc7c0d8760bab1705", size = 254169, upload-time = "2026-12-24T11:10:35.705Z" },
 ]
 
 [[package]]
@@ -698,7 +703,7 @@ wheels = [
 
 [[package]]
 name = "stravalib"
-version = "2.5.0"
+version = "2.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "arrow" },
@@ -706,9 +711,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e8/61/a3c43433e06dd2edfb249a99e7740802d2c64b2f8d5126a64118263cb75c/stravalib-2.5.0.tar.gz", hash = "sha256:d97a845a30c861bc65a854423b201497f0ea56ba5a763294b8d886269bbe6fe3", size = 4129391, upload-time = "2026-06-01T13:24:26.124Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/12/13845a2c5f1eb99271ea7156b23d200a5e7fa55659aa18e8c020d3638944/stravalib-2.6.0.tar.gz", hash = "sha256:6aef4055ea3e7cae4977b2d1a30cc8a054c487658e07d3d06bb3b90074025790", size = 4137141, upload-time = "2026-08-27T07:01:17.626Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f4/0a/9c510377cca40b6bebe915d451126db413391664db88ff50fe02a7be7709/stravalib-2.5.0-py3-none-any.whl", hash = "sha256:723422a3f06fd7f213b9b4b813f730a481fd0869b5b5e6a350f4823a1063d092", size = 128193, upload-time = "2026-06-01T13:24:24.697Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/b7/dbf85ef7bff9a3cdfb8c7664d43259ac100f36bb10d17d629f70c74613a4/stravalib-2.6.0-py3-none-any.whl", hash = "sha256:5c111066e706eaf94aa908dd0308480dc541dc9e903d17058ab3b682863f5d09", size = 134519, upload-time = "2026-08-27T07:01:15.684Z" },
 ]
 
 [[package]]

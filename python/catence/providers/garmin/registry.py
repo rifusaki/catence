@@ -32,7 +32,7 @@ GARMIN_READ_METHODS = {
         "get_activity_gear", "download_activity",
     ),
     "workouts": ("get_workouts", "get_scheduled_workouts"),
-    "events": ("get_events",),
+    "events": ("connectapi",),
     "course": ("connectapi",),
     "routes": ("connectapi",),
     "goals": ("get_goals",),

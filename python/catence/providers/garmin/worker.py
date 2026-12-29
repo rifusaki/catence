@@ -1081,7 +1081,15 @@ class GarminStagingWorker:
         while True:
             payload, raw_hash = self._capture(
                 "garmin_events",
-                lambda page=page: self.api.get_events(start_date, limit=100, page=page),
+                lambda page=page: self.api.connectapi(
+                    "/calendar-service/events",
+                    params={
+                        "startDate": start_date,
+                        "pageIndex": str(int(page)),
+                        "limit": "100",
+                        "sortOrder": "eventDate_asc",
+                    },
+                ),
                 scope={"startDate": start_date, "page": page},
             )
             items = payload if isinstance(payload, list) else []

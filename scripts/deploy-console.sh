@@ -61,6 +61,7 @@ AUTH_SECRET="${CHAINLIT_AUTH_SECRET:-}"
 DATA_HOME="${CATENCE_DATA_HOME:-}"               # optional bind-mount host path
 DATA_VOLUME="${CATENCE_DATA_VOLUME:-}"           # optional named-volume override
 SKIP_BUILD="${CATENCE_SKIP_BUILD:-0}"
+KEEP_OLD_IMAGES="${CATENCE_KEEP_OLD_IMAGES:-0}"
 PULL="${CATENCE_PULL:-1}"
 GENERATE_SECRETS="${CATENCE_GENERATE_SECRETS:-0}"
 DRY_RUN="${CATENCE_DRY_RUN:-0}"
@@ -92,6 +93,7 @@ Usage: curl -fsSL <raw-url> | bash -s [stable|beta] [options]
   --console-version V   pin the catence-console version
   --env-file FILE       source an existing environment file first
   --no-build            reuse the existing image
+  --keep-old-images     keep previous catence-console images after deploy
   --no-pull             skip --pull on build
   --dry-run             write the scaffold without building
   -h, --help            show this help
@@ -128,6 +130,7 @@ while [ "$#" -gt 0 ]; do
     --volume)     shift; DATA_VOLUME="$1" ;;
     --env-file)   shift; ENV_FILE="$1" ;;
     --no-build)   SKIP_BUILD=1 ;;
+    --keep-old-images) KEEP_OLD_IMAGES=1 ;;
     --no-pull)    PULL=0 ;;
     --generate-secrets) GENERATE_SECRETS=1 ;;
     --dry-run)    DRY_RUN=1 ;;
@@ -762,6 +765,17 @@ fi
 
 info "Starting $PROJECT..."
 $COMPOSE -f "$DEPLOY_DIR/docker-compose.yml" --env-file "$DEPLOY_DIR/.env" up -d
+
+if [ "$KEEP_OLD_IMAGES" != "1" ]; then
+  old_images="$(docker images --format '{{.Repository}}:{{.Tag}}' "catence-console:${CHANNEL}-*" 2>/dev/null | grep -Fxv "$IMAGE_NAME" || true)"
+  if [ -n "$old_images" ]; then
+    info "Pruning older catence-console:${CHANNEL}-* images..."
+    printf '%s\n' "$old_images" | while IFS= read -r img; do
+      [ -n "$img" ] && docker rmi "$img" >/dev/null 2>&1 || true
+    done
+  fi
+  docker builder prune -f --filter "until=168h" >/dev/null 2>&1 || true
+fi
 
 # ---------------------------------------------------------------------------
 # Summary and next steps

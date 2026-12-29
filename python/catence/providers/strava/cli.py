@@ -411,8 +411,10 @@ def stage_segment_history(reader: StravaReader, writer: StravaStagingWriter, arg
     segment = object_value(reader.get("segment", f"/segments/{args.segment_id}"))
     segment_hash = writer.archive_json("segment", args.segment_id, segment)
     writer.source_entity("segment", args.segment_id, segment, segment_hash)
-    page = max(1, args.start_page)
+    start_page = max(1, args.start_page)
+    page = start_page
     effort_count = 0
+    seen: set[str] = set()
     while True:
         try:
             efforts = reader.get("segment_efforts", "/segment_efforts", segment_id=args.segment_id, page=page, per_page=200)
@@ -422,15 +424,26 @@ def stage_segment_history(reader: StravaReader, writer: StravaStagingWriter, arg
             raise
         if not isinstance(efforts, list):
             efforts = []
+        if not efforts:
+            last_completed = page - 1 if page > start_page else page
+            return {"status": "completed", "segmentId": args.segment_id, "effortCount": effort_count, "lastCompletedPage": last_completed, "rateHeaders": reader.observed_headers}
         raw_hash = writer.archive_json("segment_efforts", args.segment_id, efforts, {"segmentId": args.segment_id, "page": page})
+        new_efforts = 0
         for effort in efforts:
             if not isinstance(effort, dict) or not effort.get("id"):
                 continue
+            effort_id = str(effort["id"])
+            if effort_id in seen:
+                continue
+            seen.add(effort_id)
             effort.setdefault("segment", segment)
-            writer.source_entity("segment_effort", str(effort["id"]), effort, raw_hash, parent_remote_id=args.segment_id, occurred_on=str(effort.get("start_date") or "")[:10] or None)
+            writer.source_entity("segment_effort", effort_id, effort, raw_hash, parent_remote_id=args.segment_id, occurred_on=str(effort.get("start_date") or "")[:10] or None)
             effort_count += 1
-        if len(efforts) < 200:
-            return {"status": "completed", "segmentId": args.segment_id, "effortCount": effort_count, "lastCompletedPage": page, "rateHeaders": reader.observed_headers}
+            new_efforts += 1
+        if new_efforts == 0:
+            raise StravaConnectionError("Strava segment-effort pagination did not advance; refusing to treat a repeated page as complete.")
+        # Strava may return a short page before the final page. Continue until
+        # an empty page instead of assuming a short page is the end.
         page += 1
 
 
