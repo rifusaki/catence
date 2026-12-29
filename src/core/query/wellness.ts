@@ -66,6 +66,8 @@ type CorrelationResult = {
 
 const DEFAULT_BASELINE_METRICS: WellnessMetric[] = ['resting_hr_bpm', 'hrv_ms', 'sleep_score', 'stress', 'body_battery', 'training_load'];
 const DEFAULT_ANOMALY_METRICS: WellnessMetric[] = ['resting_hr_bpm', 'hrv_ms', 'sleep_score', 'stress', 'body_battery'];
+const BODY_BATTERY_CAVEAT =
+  'body_battery in daily_health is Garmin wake-time Body Battery (bodyBatteryAtWakeTime) and is intentionally NULL when Garmin did not emit a wake-time value (such as upstream history before mid-September 2024 or days without a confirmed sleep/wake window). For fuller historical coverage, query daily_metrics (body_battery_high, body_battery_low, body_battery_most_recent, body_battery_charged, body_battery_drained, body_battery_during_sleep) or intraday wellness_samples (metric_name = "body_battery").';
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -154,6 +156,7 @@ export class WellnessService {
       caveats: [
         'A positive lag pairs metricA on date D with metricB on D plus lagDays; correlation is descriptive, not causal.',
         'Null or missing values are excluded pairwise. A day without training has zero training load only when a daily-health row exists; a wholly absent day remains missing.',
+        ...(request.metricA === 'body_battery' || request.metricB === 'body_battery' ? [BODY_BATTERY_CAVEAT] : []),
       ],
     });
   }
@@ -187,7 +190,11 @@ export class WellnessService {
       data,
       provenance: { relations: ['daily_health', 'canonical_activity_training'], dailyHealthProvider: 'Garmin when available' },
       query: { metrics, endDate: range.endDate, windowDays, startDate: range.startDate },
-      caveats: ['Baselines are descriptive trailing-window statistics, not medical or training recommendations.', 'Missing values are not treated as zero.'],
+      caveats: [
+        'Baselines are descriptive trailing-window statistics, not medical or training recommendations.',
+        'Missing values are not treated as zero.',
+        ...(metrics.includes('body_battery') ? [BODY_BATTERY_CAVEAT] : []),
+      ],
     });
   }
 
@@ -220,7 +227,11 @@ export class WellnessService {
       },
       provenance: { relations: ['daily_health', 'canonical_activity_training'], dailyHealthProvider: 'Garmin when available' },
       query: { metrics, startDate: range.startDate, endDate: range.endDate, zThreshold },
-      caveats: ['Anomalies are statistical outliers in the selected period, not diagnoses or explanations.', 'Metrics with fewer than two observations, constant values, or missing days do not produce z-scores.'],
+      caveats: [
+        'Anomalies are statistical outliers in the selected period, not diagnoses or explanations.',
+        'Metrics with fewer than two observations, constant values, or missing days do not produce z-scores.',
+        ...(metrics.includes('body_battery') ? [BODY_BATTERY_CAVEAT] : []),
+      ],
     });
   }
 
@@ -248,7 +259,11 @@ export class WellnessService {
       data: { metrics: data, unresolvedExtractionErrors: Number(errors[0]?.count ?? 0) },
       provenance: { relations: ['daily_health', 'canonical_activity_training', 'normalization_errors'], dailyHealthProvider: 'Garmin when available' },
       query: { metrics, startDate: range.startDate, endDate: range.endDate },
-      caveats: ['Coverage reports unavailable observations; it does not infer rest days, zero load, or negative health signals from missing records.', 'Only the first 100 missing dates per metric are returned.'],
+      caveats: [
+        'Coverage reports unavailable observations; it does not infer rest days, zero load, or negative health signals from missing records.',
+        'Only the first 100 missing dates per metric are returned.',
+        ...(metrics.includes('body_battery') ? [BODY_BATTERY_CAVEAT] : []),
+      ],
     });
   }
 

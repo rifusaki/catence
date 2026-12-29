@@ -39,6 +39,7 @@ import {
   readAutoSyncSchedule,
   readInstalledConsoleVersion,
   rebuildRetrievalIndex,
+  reimportBodyBattery,
   reimportNutrition,
   reimportSleepScores,
   reimportWeight,
@@ -437,6 +438,10 @@ program.command('reimport-weight').description('Backfill weight_kg from captured
 program.command('reimport-sleep-scores').description('Fill missing sleep scores from retained Garmin sleep sessions without contacting providers.').action(async () => {
   const { paths } = await currentAthlete();
   process.stdout.write(`${JSON.stringify(await reimportSleepScores(paths), null, 2)}\n`);
+});
+program.command('reimport-body-battery').description('Rebuild Garmin Body Battery daily metrics (wake-time body_battery plus explicit high/low/most-recent/charged/drained/during-sleep fields) from archived source entities without contacting providers.').action(async () => {
+  const { paths } = await currentAthlete();
+  process.stdout.write(`${JSON.stringify(await reimportBodyBattery(paths), null, 2)}\n`);
 });
 program
   .command('import')

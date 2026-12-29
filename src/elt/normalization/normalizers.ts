@@ -129,13 +129,26 @@ function activityFields(provider: Provider, payload: JsonObject): {
   };
 }
 
-const dailyMetricMap: Array<{ name: string; unit: string; keys: string[] }> = [
+export const BODY_BATTERY_DAILY_METRICS: ReadonlyArray<{ name: string; unit: string; keys: readonly string[] }> = [
+  { name: 'body_battery', unit: 'score', keys: ['bodyBatteryAtWakeTime', 'bodyBattery'] },
+  { name: 'body_battery_wake', unit: 'score', keys: ['bodyBatteryAtWakeTime'] },
+  { name: 'body_battery_high', unit: 'score', keys: ['bodyBatteryHighestValue'] },
+  { name: 'body_battery_low', unit: 'score', keys: ['bodyBatteryLowestValue'] },
+  { name: 'body_battery_most_recent', unit: 'score', keys: ['bodyBatteryMostRecentValue'] },
+  { name: 'body_battery_charged', unit: 'score', keys: ['bodyBatteryChargedValue', 'charged'] },
+  { name: 'body_battery_drained', unit: 'score', keys: ['bodyBatteryDrainedValue', 'drained'] },
+  { name: 'body_battery_during_sleep', unit: 'score', keys: ['bodyBatteryDuringSleep'] },
+];
+
+export const BODY_BATTERY_METRIC_NAMES: readonly string[] = BODY_BATTERY_DAILY_METRICS.map((metric) => metric.name);
+
+const dailyMetricMap: Array<{ name: string; unit: string; keys: readonly string[] }> = [
   { name: 'resting_hr_bpm', unit: 'bpm', keys: ['restingHR', 'restingHeartRate', 'restingHeartRateInBeatsPerMinute'] },
   { name: 'hrv_ms', unit: 'ms', keys: ['hrv', 'hrvSDNN', 'lastNightAvg'] },
   { name: 'sleep_seconds', unit: 's', keys: ['sleepSecs', 'sleepTimeSeconds', 'sleepTimeInSeconds'] },
   { name: 'sleep_score', unit: 'score', keys: ['sleepScore', 'overallSleepScore'] },
   { name: 'stress', unit: 'score', keys: ['stress', 'averageStressLevel'] },
-  { name: 'body_battery', unit: 'score', keys: ['bodyBattery', 'charged', 'bodyBatteryMostRecentValue'] },
+  ...BODY_BATTERY_DAILY_METRICS,
   { name: 'readiness', unit: 'score', keys: ['readiness', 'score', 'trainingReadinessScore'] },
   { name: 'spo2_pct', unit: '%', keys: ['spO2', 'spo2', 'averageSpO2'] },
   { name: 'weight_kg', unit: 'kg', keys: ['weight', 'weightInKg'] },
@@ -1177,6 +1190,31 @@ async function importGarminDailyDetails(database: CatenceDatabase, remoteId: str
       });
     }
   }
+}
+
+export function extractBodyBatteryMetrics(payload: JsonObject): Array<{ name: string; unit: string; value: number }> {
+  const extracted: Array<{ name: string; unit: string; value: number }> = [];
+  for (const metric of BODY_BATTERY_DAILY_METRICS) {
+    const value = firstNumber(payload, metric.keys);
+    if (value !== null) extracted.push({ name: metric.name, unit: metric.unit, value });
+  }
+  return extracted;
+}
+
+export async function importBodyBatteryMetrics(
+  database: CatenceDatabase,
+  provider: Provider,
+  date: string | null,
+  payload: JsonObject,
+  rawHash: string | null,
+): Promise<number> {
+  const metricDate = datePart(date) ?? datePart(firstString(payload, ['id', 'date', 'calendarDate'])) ?? null;
+  if (!metricDate) return 0;
+  const metrics = extractBodyBatteryMetrics(payload);
+  for (const metric of metrics) {
+    await upsertDailyMetric(database, provider, metricDate, metric.name, metric.value, null, metric.unit, rawHash);
+  }
+  return metrics.length;
 }
 
 async function importDailyMetrics(database: CatenceDatabase, provider: Provider, remoteId: string, date: string | null, payload: JsonObject, rawHash: string | null): Promise<void> {

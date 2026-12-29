@@ -169,7 +169,7 @@ export async function createOAuthApp(options: { catalogRoot: string; publicUrl: 
     provider,
     rateLimit: { windowMs: 15 * 60 * 1000, max: 20, validate: rateLimitValidate },
     getUser: async (request) => {
-      const username = typeof request.body?.username === 'string' ? request.body.username : '';
+      const username = typeof request.body?.username === 'string' ? request.body.username.trim() : '';
       const password = typeof request.body?.password === 'string' ? request.body.password : '';
       if (!username || !password) return null;
       const valid = await verifyAccountPassword(accountPaths, username, password);

@@ -20,7 +20,7 @@ import { IntervalsExtractor } from '../ingestion/providers/intervals.js';
 import { completeStravaAuthorization, disconnectStrava, getStravaAuthorizationUrl, syncStravaGear, syncStravaRoutes } from '../ingestion/providers/strava/service.js';
 import { reconcileRouteSources } from '../normalization/routes.js';
 import { setManualActivityLink, unlinkActivitySource } from '../normalization/activities/linking.js';
-import { importSourceEntity } from '../normalization/normalizers.js';
+import { BODY_BATTERY_METRIC_NAMES, importBodyBatteryMetrics, importSourceEntity } from '../normalization/normalizers.js';
 import { CatenceDatabase, openReadOnlyRepository, ReadOnlyDatabaseError } from '../storage/database.js';
 import type { CatenceStore } from '../storage/store.js';
 import { mergeProgress, ProgressPump, readRunningProgress, removeProgressSidecar, writeProgressSidecar, PROGRESS_KEEPALIVE_MS } from '../storage/progress-sidecar.js';
@@ -824,6 +824,83 @@ type ReimportRow = {
   occurred_on: string | null; source_updated_at: string | null; raw_object_hash: string | null;
   payload_json: string; extension_json: string;
 };
+
+/** Rebuild Garmin Body Battery daily metrics from archived source entities without contacting providers. */
+export async function reimportBodyBattery(paths: CatencePaths): Promise<Record<string, unknown>> {
+  if (!existsSync(paths.database)) throw new Error('No Catence database exists yet. Complete a sync before re-importing Body Battery metrics.');
+  return withDataWriteLock(paths, async () => {
+    const database = await CatenceDatabase.open(paths);
+    try {
+      const rows = await database.rows<{
+        remote_id: string;
+        occurred_on: string | null;
+        raw_object_hash: string | null;
+        payload_json: string;
+      }>(`
+        SELECT remote_id, CAST(occurred_on AS VARCHAR) AS occurred_on, raw_object_hash,
+               CAST(payload_json AS VARCHAR) AS payload_json
+        FROM source_entities
+        WHERE provider = 'garmin'
+          AND entity_type IN ('daily_health', 'wellness')
+          AND (
+            json_extract(payload_json, '$.bodyBatteryAtWakeTime') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBattery') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryHighestValue') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryLowestValue') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryMostRecentValue') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryChargedValue') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryDrainedValue') IS NOT NULL
+            OR json_extract(payload_json, '$.bodyBatteryDuringSleep') IS NOT NULL
+            OR json_extract(payload_json, '$.charged') IS NOT NULL
+            OR json_extract(payload_json, '$.drained') IS NOT NULL
+          )
+        ORDER BY occurred_on,
+                 CASE WHEN remote_id LIKE 'stats:%' OR remote_id LIKE 'user_summary:%' THEN 1 ELSE 0 END,
+                 remote_id
+      `);
+      const metricListSql = BODY_BATTERY_METRIC_NAMES.map((name) => `'${name}'`).join(', ');
+      await database.run('BEGIN TRANSACTION');
+      try {
+        await database.run(
+          `DELETE FROM daily_metrics WHERE provider = 'garmin' AND metric_name IN (${metricListSql})`,
+        );
+        for (const row of rows) {
+          await importBodyBatteryMetrics(
+            database,
+            'garmin',
+            row.occurred_on,
+            parseJsonObject(row.payload_json),
+            row.raw_object_hash,
+          );
+        }
+        await database.run('COMMIT');
+      } catch (error) {
+        await database.run('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
+      const counts = await database.rows<{ metric_name: string; count: number | bigint }>(
+        `SELECT metric_name, count(*) AS count
+         FROM daily_metrics
+         WHERE provider = 'garmin' AND metric_name IN (${metricListSql})
+         GROUP BY metric_name
+         ORDER BY metric_name`,
+      );
+      const countsByMetric = Object.fromEntries(
+        counts.map((row) => [row.metric_name, Number(row.count)]),
+      );
+      const bodyBatteryDays = countsByMetric.body_battery ?? 0;
+      const totalBodyBatteryMetrics = Object.values(countsByMetric).reduce((sum, count) => sum + count, 0);
+      return {
+        reimportedEntities: rows.length,
+        bodyBatteryDays,
+        totalBodyBatteryMetrics,
+        countsByMetric,
+      };
+    } finally {
+      await database.close();
+    }
+  });
+}
 
 /** Fill missing sleep scores from retained Garmin sleep sessions without replacing existing scores. */
 export async function reimportSleepScores(paths: CatencePaths): Promise<Record<string, unknown>> {

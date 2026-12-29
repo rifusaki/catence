@@ -99,6 +99,7 @@ export const MCP_INSTRUCTIONS = [
   'Never treat a tool error or empty result as a dead end: switch strategy or re-read the routing guidance before re-running the same query.',
   'For swim analysis: use find_activities (sports: ["lap_swimming"] or sport: "lap_swimming") to list pool sessions. Use get_swim_laps for per-length data (pace from duration_s/pool_length_m, SPL from stroke_count, SWOLF from duration_s+stroke_count). Use swim_progress_report for session-level SWOLF, fastest-100, and stroke cadence. Per-length SWOLF is derived when the provider does not supply it. Per-length distance is typically null in Garmin FIT; use pool_length_m for pace calculations.',
   'For running dynamics or running form, use the run_dynamics dataset (vertical_oscillation_cm, ground_contact_time_ms, flight_time_ms, stride_length_cm, vertical_ratio_pct, cadence_spm); values are provider-normalized and a null means the provider did not report that metric.',
+  'daily_health.body_battery is Garmin wake-time Body Battery (bodyBatteryAtWakeTime) and is intentionally NULL when Garmin did not emit a wake-time value (e.g. upstream history prior to mid-September 2024 or days without a confirmed sleep/wake window); for fuller historical daily Body Battery coverage, query daily_metrics (body_battery_high, body_battery_low, body_battery_most_recent, body_battery_charged, body_battery_drained, body_battery_during_sleep) or intraday wellness_samples (metric_name = "body_battery").',
   'For durable athlete facts shared between the athlete and the agent, use the athlete file: get_athlete_file before personalizing advice, and update_athlete_file for lasting goals, constraints, preferences, or profile facts. Always pass the hash you read as expectedHash (null when the file does not exist yet); a changed file is rejected so it is never silently overwritten. Never store credentials or provider configuration in it.',
 ].join(' ');
 
@@ -559,7 +560,9 @@ export function createCatenceMcpServer(paths: CatencePaths | CatalogPaths = reso
       ? ['metrics_json is the source-specific provider payload; keys vary by provider and are not a stable schema. Single activities carry flat keys, while multisport legs nest the same values under summaryDTO.*. Use run_dynamics for normalized running form metrics.']
       : dataset.name === 'nutrition_days'
         ? ['metrics_json is the source-specific provider payload; keys vary by provider and are not a stable schema.']
-        : [];
+        : dataset.name === 'daily_health'
+          ? ['body_battery is Garmin wake-time Body Battery (bodyBatteryAtWakeTime) and is intentionally NULL on dates where Garmin did not emit a wake-time value (for example, upstream history prior to mid-September 2024 or days without a confirmed sleep/wake window). Query daily_metrics (body_battery_high, body_battery_low, body_battery_most_recent, body_battery_charged, body_battery_drained, body_battery_during_sleep) for fuller historical coverage or wellness_samples (metric_name = "body_battery") for intraday readings.']
+          : [];
     return {
       data: { dataset, coverage: coverage.find((item) => item.dataset === dataset.name) ?? null, observedValues },
       provenance: { catalog: 'Catence catalog', database: 'read-only DuckDB snapshot' }, query: input, caveats: payloadCaveats,

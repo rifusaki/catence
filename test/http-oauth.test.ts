@@ -1110,4 +1110,80 @@ describe('OAuth 2.1 authorization server over HTTP', () => {
     });
     expect(badDeny.status).toBe(400);
   });
+
+  it('authenticates the environment break-glass admin over OAuth and revokes it when unset', async () => {
+    const previousUsername = process.env.CATENCE_CONSOLE_USERNAME;
+    const previousHash = process.env.CATENCE_CONSOLE_PASSWORD_HASH;
+    try {
+      process.env.CATENCE_CONSOLE_USERNAME = 'rifusaki';
+      process.env.CATENCE_CONSOLE_PASSWORD_HASH = bcrypt.hashSync('rifusaki-pass', 4);
+      const { origin, publicUrl, home } = await oauthFixture();
+
+      // Trims surrounding whitespace on username and issues full admin tokens.
+      const { tokens, client } = await runFlow(origin, publicUrl, { username: ' rifusaki ', password: 'rifusaki-pass' });
+      const roster = await fetch(`${origin}/api/v1/athletes`, { headers: bearer(tokens.access_token) });
+      expect(roster.status).toBe(200);
+      await expect(roster.json()).resolves.toMatchObject({
+        athletes: [
+          expect.objectContaining({ id: 'alex' }),
+          expect.objectContaining({ id: 'sam' }),
+        ],
+      });
+      // Passed requireAdmin (403 admin_required for members); oauthFixture omits bearerTokenFile.
+      const exposure = await fetch(`${origin}/api/v1/mcp-exposure`, { headers: bearer(tokens.access_token) });
+      expect(exposure.status).toBe(400);
+      await expect(exposure.json()).resolves.toMatchObject({ error: { code: 'exposure_not_configured' } });
+
+      const session = await mcpSession(origin, tokens.access_token);
+      try {
+        const listed = payload(await session.client.callTool({ name: 'list_athletes', arguments: {} }));
+        expect(listed.data.athletes.map((athlete: { id: string }) => athlete.id)).toEqual(['alex', 'sam']);
+      } finally {
+        await session.close();
+      }
+
+      // Wrong password for env admin still fails with 500 server_error and issues no code.
+      const { challenge } = pkcePair();
+      const badConfirm = await postForm(`${origin}/oauth/confirm`, {
+        client_id: client.client_id,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: `${publicUrl}/mcp`,
+        username: 'rifusaki',
+        password: 'wrong-password',
+      });
+      expect(badConfirm.headers.get('location')).toBeNull();
+      expect(badConfirm.status).toBe(500);
+      await expect(badConfirm.json()).resolves.toMatchObject({ error: 'server_error' });
+
+      // Environment break-glass admin survives a malformed accounts.json.
+      await writeFile(path.join(home, 'console', 'accounts.json'), '{ not json');
+      expect((await fetch(`${origin}/api/v1/athletes`, { headers: bearer(tokens.access_token) })).status).toBe(200);
+      const confirmWhileMalformed = await postForm(`${origin}/oauth/confirm`, {
+        client_id: client.client_id,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: `${publicUrl}/mcp`,
+        username: 'rifusaki',
+        password: 'rifusaki-pass',
+      });
+      expect(confirmWhileMalformed.status).toBe(302);
+      expect(new URL(confirmWhileMalformed.headers.get('location')!).searchParams.get('code')).toBeTruthy();
+
+      // Unsetting the env vars immediately revokes active tokens.
+      delete process.env.CATENCE_CONSOLE_USERNAME;
+      delete process.env.CATENCE_CONSOLE_PASSWORD_HASH;
+      expect((await fetch(`${origin}/api/v1/athletes`, { headers: bearer(tokens.access_token) })).status).toBe(401);
+      expect((await postJson(`${origin}/mcp`, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, tokens.access_token)).status).toBe(401);
+    } finally {
+      if (previousUsername === undefined) delete process.env.CATENCE_CONSOLE_USERNAME;
+      else process.env.CATENCE_CONSOLE_USERNAME = previousUsername;
+      if (previousHash === undefined) delete process.env.CATENCE_CONSOLE_PASSWORD_HASH;
+      else process.env.CATENCE_CONSOLE_PASSWORD_HASH = previousHash;
+    }
+  });
 });

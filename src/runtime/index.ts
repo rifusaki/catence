@@ -51,6 +51,7 @@ export {
   filterRosterToScope,
   loadConsoleAccounts,
   resolveAccountScope,
+  resolveEnvConsoleAccount,
   scopeAllowsAthlete,
   verifyAccountPassword,
 } from '../core/runtime/console-accounts.js';
@@ -109,6 +110,7 @@ export {
   importStagedFile,
   linkActivity,
   rebuildRetrievalIndex,
+  reimportBodyBattery,
   reimportNutrition,
   reimportSleepScores,
   reimportWeight,

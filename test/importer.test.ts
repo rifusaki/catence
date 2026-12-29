@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { reimportSleepScores, reimportWeight } from '../src/elt/application/management.js';
+import { reimportBodyBattery, reimportSleepScores, reimportWeight } from '../src/elt/application/management.js';
 import { CatenceDatabase } from '../src/elt/storage/database.js';
 import { importJsonl, importRecord } from '../src/elt/ingestion/importer.js';
 import { temporaryDatabase } from './helpers.js';
@@ -392,6 +392,117 @@ describe('normalization importer', () => {
         "SELECT CAST(metric_date AS VARCHAR) AS metric_date, value_number FROM daily_metrics WHERE metric_name = 'weight_kg'",
       );
       expect(rows).toEqual([{ metric_date: '2025-01-05', value_number: 75.4 }]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  it('stores wake-time Body Battery and explicit fields without range overwrite', async () => {
+    const { database } = await temporaryDatabase();
+    const runId = await database.beginRun('garmin', '2026-10-12');
+    try {
+      await importRecord(database, runId, {
+        kind: 'source_entity', schemaVersion: 1, provider: 'garmin', entityType: 'daily_health', remoteId: 'stats:2026-10-12:abc',
+        parentRemoteId: null, occurredOn: '2026-10-12', sourceUpdatedAt: null, rawObjectHash: 'stats-raw', extension: {},
+        payload: {
+          calendarDate: '2026-10-12',
+          bodyBatteryAtWakeTime: 61,
+          bodyBatteryHighestValue: 67,
+          bodyBatteryLowestValue: 5,
+          bodyBatteryMostRecentValue: 26,
+          bodyBatteryChargedValue: 69,
+          bodyBatteryDrainedValue: 48,
+          bodyBatteryDuringSleep: 56,
+        },
+      });
+      // Range endpoint runs after daily stats and must not overwrite body_battery.
+      await importRecord(database, runId, {
+        kind: 'source_entity', schemaVersion: 1, provider: 'garmin', entityType: 'daily_health', remoteId: '2026-10-12',
+        parentRemoteId: null, occurredOn: '2026-10-12', sourceUpdatedAt: null, rawObjectHash: 'range-raw', extension: {},
+        payload: {
+          date: '2026-10-12',
+          charged: 69,
+          drained: 48,
+          bodyBatteryValuesArray: [[1_791_781_200_000, 5], [1_791_809_640_000, 66]],
+        },
+      });
+      const health = await database.rows<{ body_battery: number }>('SELECT body_battery FROM daily_health WHERE metric_date = DATE \'2026-10-12\'');
+      expect(health).toEqual([{ body_battery: 61 }]);
+      const metrics = await database.rows<{ metric_name: string; value_number: number }>(
+        "SELECT metric_name, value_number FROM daily_metrics WHERE provider = 'garmin' AND metric_date = DATE '2026-10-12' AND metric_name LIKE 'body_battery%' ORDER BY metric_name",
+      );
+      expect(metrics).toEqual([
+        { metric_name: 'body_battery', value_number: 61 },
+        { metric_name: 'body_battery_charged', value_number: 69 },
+        { metric_name: 'body_battery_drained', value_number: 48 },
+        { metric_name: 'body_battery_during_sleep', value_number: 56 },
+        { metric_name: 'body_battery_high', value_number: 67 },
+        { metric_name: 'body_battery_low', value_number: 5 },
+        { metric_name: 'body_battery_most_recent', value_number: 26 },
+        { metric_name: 'body_battery_wake', value_number: 61 },
+      ]);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('rebuilds Garmin Body Battery metrics idempotently and removes stale wake values', async () => {
+    const { paths, database } = await temporaryDatabase();
+    const runId = await database.beginRun('garmin', '2026-08-26');
+    const stage = async (remoteId: string, date: string, payload: Record<string, unknown>, rawObjectHash: string) => {
+      await importRecord(database, runId, {
+        kind: 'source_entity', schemaVersion: 1, provider: 'garmin', entityType: 'daily_health', remoteId,
+        parentRemoteId: null, occurredOn: date, sourceUpdatedAt: null, rawObjectHash, extension: {}, payload,
+      });
+    };
+    await stage('stats:2026-10-11:uuid', '2026-10-11', {
+      bodyBatteryAtWakeTime: 53, bodyBatteryHighestValue: 54, bodyBatteryLowestValue: 5,
+      bodyBatteryMostRecentValue: 5, bodyBatteryChargedValue: 47, bodyBatteryDrainedValue: 49, bodyBatteryDuringSleep: 46,
+    }, 'stats-1011');
+    await stage('2026-10-11', '2026-10-11', { charged: 47, drained: 49 }, 'range-1011');
+    await stage('stats:2026-10-12:uuid', '2026-10-12', {
+      bodyBatteryAtWakeTime: 61, bodyBatteryHighestValue: 67, bodyBatteryLowestValue: 5,
+      bodyBatteryMostRecentValue: 26, bodyBatteryChargedValue: 69, bodyBatteryDrainedValue: 48, bodyBatteryDuringSleep: 56,
+    }, 'stats-1012');
+    await stage('2026-10-12', '2026-10-12', { charged: 69, drained: 48 }, 'range-1012');
+    await stage('stats:2026-10-29:uuid', '2026-10-29', {
+      bodyBatteryAtWakeTime: null, bodyBatteryHighestValue: 83, bodyBatteryMostRecentValue: 34, bodyBatteryChargedValue: 62,
+    }, 'stats-1029');
+    await stage('stats:2026-08-26:0', '2026-08-26', { bodyBatteryAtWakeTime: null }, 'stub-0826');
+    await stage('stats:2026-08-26:uuid', '2026-08-26', { bodyBatteryAtWakeTime: 78 }, 'stats-0826');
+    // Simulate historical corruption: mostRecent on Oct 11, charged on Oct 12, stale charged on null-wake Oct 29.
+    await database.run("INSERT INTO daily_metrics VALUES ('garmin', '2026-10-11', 'body_battery', 5, NULL, 'score', 'stale-1011') ON CONFLICT (provider, metric_date, metric_name) DO UPDATE SET value_number = excluded.value_number, raw_object_hash = excluded.raw_object_hash");
+    await database.run("INSERT INTO daily_metrics VALUES ('garmin', '2026-10-12', 'body_battery', 69, NULL, 'score', 'stale-1012') ON CONFLICT (provider, metric_date, metric_name) DO UPDATE SET value_number = excluded.value_number, raw_object_hash = excluded.raw_object_hash");
+    await database.run("INSERT INTO daily_metrics VALUES ('garmin', '2026-10-29', 'body_battery', 62, NULL, 'score', 'stale-1029') ON CONFLICT (provider, metric_date, metric_name) DO UPDATE SET value_number = excluded.value_number, raw_object_hash = excluded.raw_object_hash");
+    // Ensure non-Garmin provider observations are never touched.
+    await database.run("INSERT INTO daily_metrics VALUES ('intervals', '2026-10-11', 'body_battery', 80, NULL, 'score', 'intervals-1011')");
+    await database.close();
+
+    const first = await reimportBodyBattery(paths);
+    const second = await reimportBodyBattery(paths);
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({ bodyBatteryDays: 3 });
+
+    const reopened = await CatenceDatabase.open(paths);
+    try {
+      expect(await reopened.rows(
+        "SELECT CAST(metric_date AS VARCHAR) AS date, body_battery FROM daily_health ORDER BY metric_date",
+      )).toEqual([
+        { date: '2026-08-26', body_battery: 78 },
+        { date: '2026-10-11', body_battery: 53 },
+        { date: '2026-10-12', body_battery: 61 },
+        { date: '2026-10-29', body_battery: null },
+      ]);
+      expect(await reopened.rows(
+        "SELECT metric_name, value_number FROM daily_metrics WHERE provider = 'garmin' AND metric_date = DATE '2026-10-29' AND metric_name LIKE 'body_battery%' ORDER BY metric_name",
+      )).toEqual([
+        { metric_name: 'body_battery_charged', value_number: 62 },
+        { metric_name: 'body_battery_high', value_number: 83 },
+        { metric_name: 'body_battery_most_recent', value_number: 34 },
+      ]);
+      expect(await reopened.rows(
+        "SELECT provider, value_number FROM daily_metrics WHERE provider = 'intervals' AND metric_date = DATE '2026-10-11' AND metric_name = 'body_battery'",
+      )).toEqual([{ provider: 'intervals', value_number: 80 }]);
     } finally {
       await reopened.close();
     }
