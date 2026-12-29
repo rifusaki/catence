@@ -508,6 +508,50 @@ describe('normalization importer', () => {
     }
   });
 
+  it('projects scalar Body Battery fields with payload calendarDate fallback and skips non-numeric or null stubs', async () => {
+    const { paths, database } = await temporaryDatabase();
+    const runId = await database.beginRun('garmin', '2026-10-30');
+    const stage = async (remoteId: string, occurredOn: string | null, payload: Record<string, unknown>, rawObjectHash: string) => {
+      await importRecord(database, runId, {
+        kind: 'source_entity', schemaVersion: 1, provider: 'garmin', entityType: 'daily_health', remoteId,
+        parentRemoteId: null, occurredOn, sourceUpdatedAt: null, rawObjectHash, extension: {}, payload,
+      });
+    };
+    // Pure null stub and malformed/NaN rows should be ignored completely by the scalar projection.
+    await stage('stats:2026-10-30:null', '2026-10-30', { bodyBatteryAtWakeTime: null, bodyBattery: null }, 'null-1030');
+    await stage('stats:2026-10-30:bad', '2026-10-30', {
+      bodyBattery: { unexpected: true },
+      bodyBatteryHighestValue: 'NaN',
+      bodyBatteryLowestValue: 'Infinity',
+    }, 'bad-1030');
+    // Null occurred_on with calendarDate fallback and large unrelated array payload.
+    await stage('stats:2026-10-31:fallback', null, {
+      calendarDate: '2026-10-31',
+      bodyBatteryAtWakeTime: 72,
+      bodyBatteryChargedValue: 55,
+      bodyBatteryValuesArray: Array.from({ length: 500 }, (_, i) => [1_793_400_000_000 + i * 60_000, i % 100]),
+    }, 'fallback-1031');
+    await database.close();
+
+    const first = await reimportBodyBattery(paths);
+    const second = await reimportBodyBattery(paths);
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({ reimportedEntities: 1, bodyBatteryDays: 1 });
+
+    const reopened = await CatenceDatabase.open(paths);
+    try {
+      expect(await reopened.rows(
+        "SELECT CAST(metric_date AS VARCHAR) AS date, metric_name, value_number FROM daily_metrics WHERE provider = 'garmin' AND metric_name LIKE 'body_battery%' ORDER BY metric_date, metric_name",
+      )).toEqual([
+        { date: '2026-10-31', metric_name: 'body_battery', value_number: 72 },
+        { date: '2026-10-31', metric_name: 'body_battery_charged', value_number: 55 },
+        { date: '2026-10-31', metric_name: 'body_battery_wake', value_number: 72 },
+      ]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it('backfills missing retained sleep scores idempotently without replacing existing scores', async () => {
     const { paths, database } = await temporaryDatabase();
     const runId = await database.beginRun('garmin', '2024-06-01');

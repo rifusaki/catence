@@ -20,7 +20,7 @@ import { IntervalsExtractor } from '../ingestion/providers/intervals.js';
 import { completeStravaAuthorization, disconnectStrava, getStravaAuthorizationUrl, syncStravaGear, syncStravaRoutes } from '../ingestion/providers/strava/service.js';
 import { reconcileRouteSources } from '../normalization/routes.js';
 import { setManualActivityLink, unlinkActivitySource } from '../normalization/activities/linking.js';
-import { BODY_BATTERY_METRIC_NAMES, importBodyBatteryMetrics, importSourceEntity } from '../normalization/normalizers.js';
+import { BODY_BATTERY_DAILY_METRICS, BODY_BATTERY_METRIC_NAMES, importBodyBatteryMetrics, importSourceEntity } from '../normalization/normalizers.js';
 import { CatenceDatabase, openReadOnlyRepository, ReadOnlyDatabaseError } from '../storage/database.js';
 import type { CatenceStore } from '../storage/store.js';
 import { mergeProgress, ProgressPump, readRunningProgress, removeProgressSidecar, writeProgressSidecar, PROGRESS_KEEPALIVE_MS } from '../storage/progress-sidecar.js';
@@ -825,35 +825,68 @@ type ReimportRow = {
   payload_json: string; extension_json: string;
 };
 
+const BODY_BATTERY_DATE_FALLBACK_KEYS = ['id', 'date', 'calendarDate'] as const;
+const BODY_BATTERY_KEY_PATTERN = /^[A-Za-z0-9_]+$/;
+const BODY_BATTERY_PAYLOAD_KEYS: readonly string[] = [
+  ...new Set(BODY_BATTERY_DAILY_METRICS.flatMap((metric) => metric.keys)),
+];
+
+for (const key of [...BODY_BATTERY_DATE_FALLBACK_KEYS, ...BODY_BATTERY_PAYLOAD_KEYS]) {
+  if (!BODY_BATTERY_KEY_PATTERN.test(key)) {
+    throw new Error(`Invalid Body Battery JSON key for SQL projection: ${key}`);
+  }
+}
+
+type ProjectedBodyBatteryRow = {
+  remote_id: string;
+  occurred_on: string | null;
+  raw_object_hash: string | null;
+} & Record<string, unknown>;
+
+function buildProjectedBodyBatteryPayload(row: ProjectedBodyBatteryRow): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const key of BODY_BATTERY_DATE_FALLBACK_KEYS) {
+    const value = row[`payload_${key}`];
+    if (typeof value === 'string' && value.length > 0) payload[key] = value;
+  }
+  for (const key of BODY_BATTERY_PAYLOAD_KEYS) {
+    const value = row[`bb_${key}`];
+    if (typeof value === 'number' && Number.isFinite(value)) payload[key] = value;
+  }
+  return payload;
+}
+
 /** Rebuild Garmin Body Battery daily metrics from archived source entities without contacting providers. */
 export async function reimportBodyBattery(paths: CatencePaths): Promise<Record<string, unknown>> {
   if (!existsSync(paths.database)) throw new Error('No Catence database exists yet. Complete a sync before re-importing Body Battery metrics.');
   return withDataWriteLock(paths, async () => {
     const database = await CatenceDatabase.open(paths);
     try {
-      const rows = await database.rows<{
-        remote_id: string;
-        occurred_on: string | null;
-        raw_object_hash: string | null;
-        payload_json: string;
-      }>(`
-        SELECT remote_id, CAST(occurred_on AS VARCHAR) AS occurred_on, raw_object_hash,
-               CAST(payload_json AS VARCHAR) AS payload_json
-        FROM source_entities
-        WHERE provider = 'garmin'
-          AND entity_type IN ('daily_health', 'wellness')
-          AND (
-            json_extract(payload_json, '$.bodyBatteryAtWakeTime') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBattery') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryHighestValue') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryLowestValue') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryMostRecentValue') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryChargedValue') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryDrainedValue') IS NOT NULL
-            OR json_extract(payload_json, '$.bodyBatteryDuringSleep') IS NOT NULL
-            OR json_extract(payload_json, '$.charged') IS NOT NULL
-            OR json_extract(payload_json, '$.drained') IS NOT NULL
-          )
+      // Bound scan/sort memory for large DuckDB stores; this connection is dedicated to this lock scope.
+      await database.run('SET threads = 1');
+      await database.run('SET preserve_insertion_order = false');
+      const dateFallbackProjections = BODY_BATTERY_DATE_FALLBACK_KEYS
+        .map((key) => `json_extract_string(payload_json, '$.${key}') AS "payload_${key}"`)
+        .join(',\n               ');
+      const metricProjections = BODY_BATTERY_PAYLOAD_KEYS
+        .map((key) => `try_cast(json_extract_string(payload_json, '$.${key}') AS DOUBLE) AS "bb_${key}"`)
+        .join(',\n               ');
+      const nonNullPredicate = BODY_BATTERY_PAYLOAD_KEYS
+        .map((key) => `isfinite("bb_${key}")`)
+        .join(' OR ');
+      const rows = await database.rows<ProjectedBodyBatteryRow>(`
+        SELECT *
+        FROM (
+          SELECT remote_id,
+                 CAST(occurred_on AS VARCHAR) AS occurred_on,
+                 raw_object_hash,
+                 ${dateFallbackProjections},
+                 ${metricProjections}
+          FROM source_entities
+          WHERE provider = 'garmin'
+            AND entity_type IN ('daily_health', 'wellness')
+        ) AS projected
+        WHERE ${nonNullPredicate}
         ORDER BY occurred_on,
                  CASE WHEN remote_id LIKE 'stats:%' OR remote_id LIKE 'user_summary:%' THEN 1 ELSE 0 END,
                  remote_id
@@ -869,7 +902,7 @@ export async function reimportBodyBattery(paths: CatencePaths): Promise<Record<s
             database,
             'garmin',
             row.occurred_on,
-            parseJsonObject(row.payload_json),
+            buildProjectedBodyBatteryPayload(row),
             row.raw_object_hash,
           );
         }
